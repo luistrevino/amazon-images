@@ -62,7 +62,21 @@ Provide a comprehensive analysis in the following JSON format. ALL text values m
   "competitive_advantages": ["What makes this product stand out"],
   "pain_points_to_address": ["Main concerns to address in imagery"],
   "emotional_triggers": ["Emotions that drive purchase decisions"],
-  "use_cases": ["Primary ways customers use the product"]
+  "use_cases": ["Primary ways customers use the product"],
+  "competitor_features": [
+    {
+      "feature": "A feature/benefit the COMPETITORS promote (e.g. water resistant, double zipper, 100% natural)",
+      "communicated_in": "Where they communicate it: title | bullets | description",
+      "description": "What they claim and why it seems to matter to buyers"
+    }
+  ],
+  "recommended_features": [
+    {
+      "feature": "A feature WE should highlight in this product's images",
+      "justification": "Why — based on competitor gaps, customer loves/desires, or pain points",
+      "source": "competitor_gap | customer_love | pain_point"
+    }
+  ]
 }
 
 IMPORTANT for top_3_features:
@@ -71,6 +85,15 @@ IMPORTANT for top_3_features:
 - For "solves_negative" type: explain how the product addresses a common pain point
 - Rank them by importance for product photography
 - Be specific about visual recommendations
+
+IMPORTANT for competitor_features and recommended_features:
+- competitor_features: extract the attributes competitors ENALTECEN/promote, reading their
+  titles, bullet points and descriptions (NOT their images). These are pure information.
+- recommended_features: propose what THIS product should highlight. Do NOT assume our
+  product has an attribute just because a competitor does — flag it as something to CONFIRM
+  with the seller when it is not evidenced in our own product data.
+- Do NOT invent attributes the product does not have, and do NOT copy competitors' image
+  style/format — use the competition only as information about what matters to buyers.
 
 Analyze ALL reviews thoroughly and provide specific, actionable insights for creating compelling Amazon listing images.`
 
@@ -89,10 +112,10 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Project ID required' }, { status: 400 })
     }
 
-    // Get project to check language setting
+    // Get project to check language setting and own-product info (G1)
     const { data: project } = await supabase
       .from('projects')
-      .select('language')
+      .select('language, main_asin, product_summary, product_description')
       .eq('id', projectId)
       .single()
     
@@ -111,12 +134,14 @@ export async function POST(request: NextRequest) {
       .select('*')
       .eq('project_id', projectId)
 
-    if (fetchError || !amazonDataList || amazonDataList.length === 0) {
-      return NextResponse.json({ error: 'No Amazon data found for this project' }, { status: 404 })
+    const hasOwnText = Boolean(project?.product_summary || project?.product_description)
+
+    if (fetchError || ((!amazonDataList || amazonDataList.length === 0) && !hasOwnText)) {
+      return NextResponse.json({ error: 'No product data found for this project' }, { status: 404 })
     }
 
     // Prepare data for analysis
-    const productData = amazonDataList.map(item => ({
+    const productData = (amazonDataList || []).map(item => ({
       asin: item.asin,
       title: item.product_title,
       description: item.product_description,
@@ -125,6 +150,21 @@ export async function POST(request: NextRequest) {
       rating: item.rating,
       isCompetitor: item.is_competitor,
     }))
+
+    // G1: if the own product is not on Amazon (no scraped row for it), inject the
+    // title/description the seller provided at creation time as the own product.
+    const ownProductScraped = (amazonDataList || []).some(item => !item.is_competitor)
+    if (!ownProductScraped && hasOwnText) {
+      productData.unshift({
+        asin: project?.main_asin || 'OWN_PRODUCT',
+        title: project?.product_summary || null,
+        description: project?.product_description || null,
+        features: [],
+        price: null,
+        rating: null,
+        isCompetitor: false,
+      })
+    }
 
     const allReviews = amazonDataList.flatMap(item => 
       (item.reviews || []).map((review: { title?: string; body?: string; text?: string; rating?: number }) => ({
@@ -177,6 +217,8 @@ export async function POST(request: NextRequest) {
         pain_points: analysisResult.pain_points_to_address || [],
         emotional_triggers: analysisResult.emotional_triggers || [],
         use_cases: analysisResult.use_cases || [],
+        competitor_features: analysisResult.competitor_features || [],
+        recommended_features: analysisResult.recommended_features || [],
         reviews_analyzed: allReviews.length,
         raw_analysis: analysisResult,
       }, { onConflict: 'project_id' })

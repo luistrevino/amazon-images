@@ -39,6 +39,75 @@ function parseRating(value: unknown): number | null {
 const MAX_REVIEWS = 1000  // Maximum reviews to fetch per product
 const REVIEWS_PER_PAGE = 10  // Scrapingdog returns ~10 reviews per page
 
+// Classify a competitor entry: a bare ASIN, an Amazon URL (extract the ASIN),
+// or a generic product URL from another store (C4).
+function classifyEntry(entry: string): { kind: 'asin' | 'generic'; asin?: string; url?: string } {
+  const v = entry.trim()
+  if (/^[A-Z0-9]{10}$/i.test(v)) {
+    return { kind: 'asin', asin: v.toUpperCase() }
+  }
+  // Amazon URL → extract ASIN
+  const isAmazon = /(^|\.)amazon\./i.test(v)
+  const asinMatch = v.match(/\/(?:dp|gp\/product|product)\/([A-Z0-9]{10})/i) || v.match(/\/([A-Z0-9]{10})(?:[/?]|$)/i)
+  if (isAmazon && asinMatch) {
+    return { kind: 'asin', asin: asinMatch[1].toUpperCase() }
+  }
+  return { kind: 'generic', url: v }
+}
+
+// Strip HTML to readable text and pull out a title + description for a generic
+// (non-Amazon) competitor URL. Uses Scrapingdog's generic scrape to avoid bot
+// blocks, falling back to a direct fetch.
+async function scrapeGenericUrl(url: string) {
+  let html = ''
+  try {
+    const apiUrl = `https://api.scrapingdog.com/scrape?api_key=${SCRAPINGDOG_API_KEY}&url=${encodeURIComponent(url)}&dynamic=false`
+    const res = await fetch(apiUrl)
+    if (res.ok) {
+      html = await res.text()
+    }
+  } catch (e) {
+    console.error('[v0] Generic scrape via Scrapingdog failed, trying direct fetch', e)
+  }
+
+  if (!html) {
+    try {
+      const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; ImageBot/1.0)' } })
+      if (res.ok) html = await res.text()
+    } catch (e) {
+      console.error('[v0] Direct fetch of generic URL failed', e)
+    }
+  }
+
+  if (!html) {
+    return { product: null, reviews: [] as unknown[], reviewsFetched: 0 }
+  }
+
+  const titleMatch = html.match(/<title[^>]*>([^<]*)<\/title>/i)
+  const descMatch = html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']*)["']/i)
+    || html.match(/<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']*)["']/i)
+
+  // Crude body text extraction for additional context (limited length).
+  const bodyText = html
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 4000)
+
+  return {
+    product: {
+      title: titleMatch?.[1]?.trim() || url,
+      description: descMatch?.[1]?.trim() || bodyText.slice(0, 1000),
+      features: [] as string[],
+      page_text: bodyText,
+    },
+    reviews: [] as unknown[],
+    reviewsFetched: 0,
+  }
+}
+
 async function scrapeProduct(asin: string, domain: string) {
   // Clean the ASIN - remove any whitespace or invalid characters
   const cleanAsin = asin.trim().toUpperCase()
@@ -174,11 +243,15 @@ export async function POST(request: NextRequest) {
     console.log('[v0] Scraping for marketplace domain:', domain)
     const results = []
 
-    // Scrape main product
+    // Scrape main product — only if the project has an ASIN. Products that are
+    // not yet listed on Amazon (G1) are defined by product_summary/description
+    // captured at creation time, and analyze/route.ts uses that text directly.
     const mainAsin = project.main_asin
-    const mainData = await scrapeProduct(mainAsin, domain)
-    
-    if (mainData.product) {
+    const mainData = mainAsin
+      ? await scrapeProduct(mainAsin, domain)
+      : { product: null, reviews: [] as unknown[], reviewsFetched: 0 }
+
+    if (mainAsin && mainData.product) {
       const { error: insertError } = await supabase
         .from('amazon_data')
         .upsert({
@@ -208,25 +281,31 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Scrape competitor products
-    const competitorAsins = project.competitor_asins || []
-    for (const asin of competitorAsins) {
-      const compData = await scrapeProduct(asin, domain)
-      
+    // Scrape competitor products. Each entry may be an ASIN, an Amazon URL, or a
+    // generic product URL from another store (C4).
+    const competitorEntries = project.competitor_asins || []
+    for (const entry of competitorEntries) {
+      const classified = classifyEntry(entry)
+      const storeKey = classified.kind === 'asin' ? classified.asin! : entry
+      const compData = classified.kind === 'asin'
+        ? await scrapeProduct(classified.asin!, domain)
+        : await scrapeGenericUrl(entry)
+
       if (compData.product) {
+        const product = compData.product as Record<string, unknown>
         const { error: insertError } = await supabase
           .from('amazon_data')
           .upsert({
             project_id: projectId,
-            asin: asin,
+            asin: storeKey,
             marketplace: project.marketplace,
             is_competitor: true,
-            product_title: compData.product.title || compData.product.product_title || null,
-            product_description: compData.product.description || compData.product.product_description || null,
-            bullet_points: compData.product.features || compData.product.feature_bullets || [],
-            price: compData.product.price?.toString()?.replace(/[^\d.,]/g, '') || null,
-            rating: parseRating(compData.product.rating),
-            review_count: parseReviewCount(compData.product.reviews_count || compData.product.total_reviews || compData.product.ratings_total),
+            product_title: (product.title || product.product_title || null) as string | null,
+            product_description: (product.description || product.product_description || null) as string | null,
+            bullet_points: (product.features || product.feature_bullets || []) as unknown,
+            price: (product.price as string | number | undefined)?.toString()?.replace(/[^\d.,]/g, '') || null,
+            rating: parseRating(product.rating),
+            review_count: parseReviewCount(product.reviews_count || product.total_reviews || product.ratings_total),
             reviews: compData.reviews,
             raw_data: compData,
           }, { onConflict: 'project_id,asin' })
@@ -234,11 +313,11 @@ export async function POST(request: NextRequest) {
         if (insertError) {
           console.error('[v0] Error inserting competitor data:', insertError)
         } else {
-          results.push({ 
-            asin, 
-            success: true, 
+          results.push({
+            asin: storeKey,
+            success: true,
             reviewCount: compData.reviews.length,
-            reviewsFetched: compData.reviewsFetched 
+            reviewsFetched: compData.reviewsFetched
           })
         }
       }

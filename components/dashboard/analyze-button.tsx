@@ -27,9 +27,16 @@ export function AnalyzeButton({ projectId, step = 'scrape' }: AnalyzeButtonProps
 
     try {
       if (step === 'scrape') {
-        // Step 1: Scrape Amazon data
-        setStatus('Scraping product data...')
+        // Step 1: Scrape Amazon data + classify the uploaded photos with vision.
+        // Both are independent, so run them together.
+        setStatus('Scraping product data & analyzing photos...')
         setProgress(10)
+
+        const photosPromise = fetch('/api/analyze-photos', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ projectId }),
+        }).catch(() => null) // photo classification is best-effort, don't block the flow
 
         const scrapeResponse = await fetch('/api/scrape', {
           method: 'POST',
@@ -41,6 +48,8 @@ export function AnalyzeButton({ projectId, step = 'scrape' }: AnalyzeButtonProps
           const data = await scrapeResponse.json()
           throw new Error(data.error || 'Failed to scrape Amazon data')
         }
+
+        await photosPromise
 
         setProgress(50)
         setStatus('Generating AI insights...')

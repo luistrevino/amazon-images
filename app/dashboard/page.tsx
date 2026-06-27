@@ -88,8 +88,8 @@ function ProjectCard({ project }: { project: Project }) {
             {PROJECT_STATUS_LABELS[project.status]}
           </Badge>
         </div>
-        <CardDescription className="font-mono text-xs">
-          ASIN: {project.main_asin}
+        <CardDescription className={project.main_asin ? 'font-mono text-xs' : 'text-xs'}>
+          {project.main_asin ? `ASIN: ${project.main_asin}` : (project.product_summary || 'No ASIN')}
         </CardDescription>
       </CardHeader>
       <CardContent>

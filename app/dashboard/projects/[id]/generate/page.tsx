@@ -20,7 +20,10 @@ const SLOT_NAMES: Record<string, string> = {
   packaging: 'Packaging',
   detail: 'Detail Shot',
   social_proof: 'Social Proof',
+  contents: 'Contents',
 }
+
+const slotName = (slotType: string) => SLOT_NAMES[slotType] || slotType
 
 export default function GeneratePage() {
   const params = useParams()
@@ -70,11 +73,24 @@ export default function GeneratePage() {
     setLoading(false)
   }
 
+  async function selectVariant(slotId: string, index: number) {
+    const slot = slots.find(s => s.id === slotId)
+    if (!slot || !slot.generated_variants?.[index]) return
+    const pathname = slot.generated_variants[index]
+    setSlots(prev => prev.map(s =>
+      s.id === slotId ? { ...s, selected_variant: index, generated_image_url: pathname } : s
+    ))
+    await supabase
+      .from('image_slots')
+      .update({ selected_variant: index, generated_image_url: pathname })
+      .eq('id', slotId)
+  }
+
   async function generateImages() {
     setGenerating(true)
     setProgress(0)
 
-    const pendingSlots = slots.filter(s => s.approved && !s.generated_image_url)
+    const pendingSlots = slots.filter(s => s.approved && s.include_in_generation !== false && !s.generated_image_url)
     
     for (let i = 0; i < pendingSlots.length; i++) {
       const slot = pendingSlots[i]
@@ -91,10 +107,10 @@ export default function GeneratePage() {
         })
 
         if (response.ok) {
-          const { imageUrl } = await response.json()
-          setSlots(prev => prev.map(s => 
-            s.id === slot.id 
-              ? { ...s, generated_image_url: imageUrl }
+          const { imageUrl, variants } = await response.json()
+          setSlots(prev => prev.map(s =>
+            s.id === slot.id
+              ? { ...s, generated_image_url: imageUrl, generated_variants: variants || [imageUrl], selected_variant: 0 }
               : s
           ))
         }
@@ -127,10 +143,10 @@ export default function GeneratePage() {
       })
 
       if (response.ok) {
-        const { imageUrl } = await response.json()
-        setSlots(prev => prev.map(s => 
-          s.id === slotId 
-            ? { ...s, generated_image_url: imageUrl }
+        const { imageUrl, variants } = await response.json()
+        setSlots(prev => prev.map(s =>
+          s.id === slotId
+            ? { ...s, generated_image_url: imageUrl, generated_variants: variants || [imageUrl], selected_variant: 0 }
             : s
         ))
       }
@@ -142,8 +158,10 @@ export default function GeneratePage() {
     setGenerating(false)
   }
 
-  const approvedSlots = slots.filter(s => s.approved)
-  const generatedSlots = slots.filter(s => s.generated_image_url)
+  // Only images the seller chose to include are shown/generated (D3).
+  const visibleSlots = slots.filter(s => s.include_in_generation !== false)
+  const approvedSlots = visibleSlots.filter(s => s.approved)
+  const generatedSlots = visibleSlots.filter(s => s.generated_image_url)
   const canGenerate = approvedSlots.length > 0 && generatedSlots.length < approvedSlots.length
 
   if (loading) {
@@ -198,7 +216,7 @@ export default function GeneratePage() {
           <CardContent className="pt-6">
             <div className="space-y-2">
               <div className="flex justify-between text-sm">
-                <span>Generating {currentSlot ? SLOT_NAMES[currentSlot] : '...'}</span>
+                <span>Generating {currentSlot ? slotName(currentSlot) : '...'}</span>
                 <span>{Math.round(progress)}%</span>
               </div>
               <Progress value={progress} />
@@ -208,7 +226,7 @@ export default function GeneratePage() {
       )}
 
       <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
-        {slots.map(slot => (
+        {visibleSlots.map(slot => (
           <Card key={slot.id} className="overflow-hidden">
             <div className="aspect-square relative bg-muted">
               {slot.generated_image_url ? (
@@ -216,7 +234,7 @@ export default function GeneratePage() {
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
                     src={`/api/file?pathname=${encodeURIComponent(slot.generated_image_url)}`}
-                    alt={SLOT_NAMES[slot.slot_type]}
+                    alt={slotName(slot.slot_type)}
                     className="absolute inset-0 w-full h-full object-cover"
                     onError={(e) => {
                       console.log('[v0] Image load error for:', slot.generated_image_url)
@@ -244,7 +262,7 @@ export default function GeneratePage() {
             </div>
             <CardHeader className="pb-2">
               <div className="flex items-center justify-between">
-                <CardTitle className="text-base">{SLOT_NAMES[slot.slot_type]}</CardTitle>
+                <CardTitle className="text-base">{slotName(slot.slot_type)}</CardTitle>
                 <Badge variant={slot.generated_image_url ? 'default' : 'secondary'}>
                   {slot.generated_image_url ? 'Generated' : (slot.approved ? 'Approved' : 'Pending')}
                 </Badge>
@@ -253,6 +271,33 @@ export default function GeneratePage() {
                 {slot.brief}
               </CardDescription>
             </CardHeader>
+
+            {/* Main image variants — pick the best one (F1) */}
+            {slot.slot_type === 'main' && (slot.generated_variants?.length || 0) > 1 && (
+              <div className="px-6 pb-2">
+                <p className="text-xs text-muted-foreground mb-2">Choose your main image ({slot.generated_variants.length} options):</p>
+                <div className="flex gap-2">
+                  {slot.generated_variants.map((variant, vi) => (
+                    <button
+                      key={vi}
+                      type="button"
+                      onClick={() => selectVariant(slot.id, vi)}
+                      className={`relative aspect-square w-16 rounded-md overflow-hidden border-2 transition-colors ${
+                        (slot.selected_variant ?? 0) === vi ? 'border-primary' : 'border-transparent hover:border-muted-foreground/40'
+                      }`}
+                      aria-label={`Select variant ${vi + 1}`}
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={`/api/file?pathname=${encodeURIComponent(variant)}`}
+                        alt={`Variant ${vi + 1}`}
+                        className="w-full h-full object-cover"
+                      />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             <CardContent className="pt-0">
               {slot.generated_image_url ? (
                 <div className="flex gap-2">
@@ -310,7 +355,7 @@ export default function GeneratePage() {
           <CardContent className="pt-6">
             <div className="flex items-center justify-between">
               <div>
-                <p className="font-medium">{generatedSlots.length} of 7 images generated</p>
+                <p className="font-medium">{generatedSlots.length} of {visibleSlots.length} images generated</p>
                 <p className="text-sm text-muted-foreground">
                   Download images using credits (1 credit per image)
                 </p>

@@ -2,62 +2,56 @@ import { type NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { generateText } from 'ai'
 import { gateway } from '@ai-sdk/gateway'
+import { getAllImageRulesText } from '@/lib/image-prompt-rules'
 
-const BRIEF_PROMPT = `You are an expert Amazon listing strategist. Based on the product insights and image rules provided, create a strategic brief for each image slot.
+const MAX_IMAGES = 9 // mobile listings show ~7; allow a little headroom
 
-IMPORTANT: All briefs and prompts must be written in {LANGUAGE}.
+const BRIEF_PROMPT = `You are an expert Amazon listing strategist acting as a pre-loaded consultant. Based on the product, the customer insights, the confirmed features and the catalog of possible image types, decide WHICH images this specific product needs and HOW MANY.
 
-Product Insights:
+IMPORTANT: All briefs, prompts and justifications must be written in {LANGUAGE}.
+
+Product:
+{PRODUCT}
+
+Customer & competitor insights:
 {INSIGHTS}
 
-Image Rules:
-{RULES}
+Features the seller confirmed they want to highlight (if any):
+{CONFIRMED_FEATURES}
 
-Product Photos Available: {PHOTO_COUNT} reference photos uploaded by the seller
+Reference photos available (AI classification of what the seller uploaded):
+{PHOTOS}
 
-Create strategic briefs for each of the 7 image slots IN {LANGUAGE}. Each brief should:
-1. Be specific to this product based on the insights
-2. Address customer loves, hates, and desires identified in the analysis
-3. Follow Amazon guidelines and best practices
-4. Include specific visual elements to include
-5. Suggest composition and styling
+Catalog of possible image types (you do NOT have to use all of them):
+{RULES_CATALOG}
 
-Respond with a JSON object containing briefs and prompts for each slot type:
+Image rules you MUST respect when writing every brief and prompt:
+{IMAGE_RULES}
+
+Your task:
+- Choose between 5 and {MAX_IMAGES} images total. Do NOT force a fixed set — pick the types that make sense for THIS product and emphasize what the insights say matters (e.g. more "in use" or "detail" or "packaging" if that is what drives this category).
+- ALWAYS include exactly one "main" image (the primary search-results image).
+- Only propose a "packaging" image if there is a packaging reference photo OR it clearly helps; if the packaging is generic/unbranded, prefer not to feature it.
+- For each image, write a strategic brief, a concrete image-generation prompt, and a short "justification" (one or two sentences, conversational) explaining why this image helps THIS product. The justification is shown to the seller to build trust.
+
+Respond with ONLY a valid JSON object (no markdown) in this shape:
 {
-  "main": {
-    "brief": "Detailed strategic brief for the main image...",
-    "prompt": "Specific image generation prompt including product details, styling, lighting, composition..."
-  },
-  "lifestyle": {
-    "brief": "Detailed strategic brief for lifestyle image...",
-    "prompt": "Specific image generation prompt..."
-  },
-  "infographic": {
-    "brief": "Detailed strategic brief for infographic...",
-    "prompt": "Specific image generation prompt..."
-  },
-  "size_scale": {
-    "brief": "Detailed strategic brief for size/scale image...",
-    "prompt": "Specific image generation prompt..."
-  },
-  "packaging": {
-    "brief": "Detailed strategic brief for packaging image...",
-    "prompt": "Specific image generation prompt..."
-  },
-  "detail": {
-    "brief": "Detailed strategic brief for detail shot...",
-    "prompt": "Specific image generation prompt..."
-  },
-  "social_proof": {
-    "brief": "Detailed strategic brief for social proof image...",
-    "prompt": "Specific image generation prompt..."
-  }
+  "summary": "A short, conversational paragraph (in {LANGUAGE}) explaining the overall set of images you recommend and why, for this product.",
+  "images": [
+    {
+      "slot_type": "main | lifestyle | infographic | size_scale | packaging | detail | social_proof | contents",
+      "brief": "Detailed strategic brief specific to this product...",
+      "prompt": "Concrete image generation prompt (composition, lighting, what to show, any on-package text)...",
+      "justification": "Why this image helps this product (conversational, in {LANGUAGE})...",
+      "recommended": true
+    }
+  ]
 }`
 
 export async function POST(request: NextRequest) {
   try {
     const supabase = await createClient()
-    
+
     const { data: { user }, error: authError } = await supabase.auth.getUser()
     if (authError || !user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -80,7 +74,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'No insights found. Please run analysis first.' }, { status: 404 })
     }
 
-    // Get image rules
+    // Get image rules (catalog of possible types)
     const { data: rules, error: rulesError } = await supabase
       .from('image_rules')
       .select('*')
@@ -91,20 +85,19 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Failed to load image rules' }, { status: 500 })
     }
 
-    // Get photo count
-    const { count: photoCount } = await supabase
+    // Get photo classifications so the AI knows what references exist
+    const { data: photos } = await supabase
       .from('product_photos')
-      .select('*', { count: 'exact', head: true })
+      .select('ai_classification, ai_note, is_primary, user_note')
       .eq('project_id', projectId)
 
-    // Get project details including language
+    // Get project details
     const { data: project } = await supabase
       .from('projects')
-      .select('product_name, language')
+      .select('name, language, main_asin, product_summary, product_description, pack_quantity')
       .eq('id', projectId)
       .single()
-    
-    // Map language code to full name
+
     const languageNames: Record<string, string> = {
       en: 'English', es: 'Spanish', de: 'German', fr: 'French',
       it: 'Italian', pt: 'Portuguese', ja: 'Japanese', zh: 'Chinese',
@@ -112,21 +105,39 @@ export async function POST(request: NextRequest) {
     }
     const languageName = languageNames[project?.language || 'en'] || 'English'
 
-    // Generate briefs with OpenAI
+    const productInfo = {
+      name: project?.name,
+      asin: project?.main_asin,
+      summary: project?.product_summary,
+      description: project?.product_description,
+      packQuantity: project?.pack_quantity,
+    }
+
+    const confirmedFeatures = (insights as { confirmed_features?: unknown[] }).confirmed_features || []
+
     const prompt = BRIEF_PROMPT
+      .replace('{PRODUCT}', JSON.stringify(productInfo, null, 2))
       .replace('{INSIGHTS}', JSON.stringify({
-        ...insights,
-        productName: project?.product_name,
+        loves: insights.loves,
+        hates: insights.hates,
+        desires: insights.desires,
+        top_3_features: insights.top_3_features,
+        key_features: insights.key_features,
+        competitor_features: (insights as { competitor_features?: unknown[] }).competitor_features,
+        recommended_features: (insights as { recommended_features?: unknown[] }).recommended_features,
+        target_demographic: insights.target_demographic,
+        use_cases: insights.use_cases,
       }, null, 2))
-      .replace('{RULES}', JSON.stringify(rules.map(r => ({
+      .replace('{CONFIRMED_FEATURES}', JSON.stringify(confirmedFeatures, null, 2))
+      .replace('{PHOTOS}', JSON.stringify(photos || [], null, 2))
+      .replace('{RULES_CATALOG}', JSON.stringify(rules.map(r => ({
         slotType: r.slot_type,
         displayName: r.display_name,
         description: r.description,
         amazonGuidelines: r.amazon_guidelines,
-        bestPractices: r.best_practices,
-        promptTemplate: r.prompt_template,
       })), null, 2))
-      .replace('{PHOTO_COUNT}', String(photoCount || 0))
+      .replace('{IMAGE_RULES}', getAllImageRulesText())
+      .replace(/{MAX_IMAGES}/g, String(MAX_IMAGES))
       .replace(/{LANGUAGE}/g, languageName)
 
     const { text } = await generateText({
@@ -136,8 +147,7 @@ export async function POST(request: NextRequest) {
       temperature: 0.7,
     })
 
-    // Parse JSON from the response
-    let briefsResult
+    let briefsResult: { summary?: string; images?: BriefImage[] }
     try {
       const jsonStr = text.replace(/```json\n?|\n?```/g, '').trim()
       briefsResult = JSON.parse(jsonStr)
@@ -146,42 +156,57 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Failed to parse generated briefs' }, { status: 500 })
     }
 
-    // Create image slots in database
-    const slotsToInsert = rules.map(rule => ({
+    const images = (briefsResult.images || []).slice(0, MAX_IMAGES)
+    if (images.length === 0) {
+      return NextResponse.json({ error: 'No images were proposed' }, { status: 500 })
+    }
+
+    // Build slots dynamically, numbering 1..N. Guarantee a "main" image exists.
+    const hasMain = images.some(img => img.slot_type === 'main')
+    const orderedImages = hasMain
+      ? images
+      : [{ slot_type: 'main', brief: '', prompt: '', justification: '', recommended: true } as BriefImage, ...images].slice(0, MAX_IMAGES)
+
+    const slotsToInsert = orderedImages.map((img, index) => ({
       project_id: projectId,
-      slot_type: rule.slot_type,
-      slot_number: rule.slot_number,
-      brief: briefsResult[rule.slot_type]?.brief || '',
-      generation_prompt: briefsResult[rule.slot_type]?.prompt || '',
+      slot_type: img.slot_type,
+      slot_number: index + 1,
+      brief: img.brief || '',
+      generation_prompt: img.prompt || '',
+      justification: img.justification || '',
+      recommended: img.recommended !== false,
+      include_in_generation: true,
       approved: false,
     }))
 
-    // Delete existing slots first
-    await supabase
-      .from('image_slots')
-      .delete()
-      .eq('project_id', projectId)
+    // Replace existing slots
+    await supabase.from('image_slots').delete().eq('project_id', projectId)
 
-    // Insert new slots
-    const { error: insertError } = await supabase
-      .from('image_slots')
-      .insert(slotsToInsert)
+    const { error: insertError } = await supabase.from('image_slots').insert(slotsToInsert)
 
     if (insertError) {
       console.error('[v0] Error inserting slots:', insertError)
       return NextResponse.json({ error: 'Failed to save briefs' }, { status: 500 })
     }
 
-    // Update project status
+    // Persist the overall recommendation summary on the project for display (D5).
     await supabase
       .from('projects')
-      .update({ status: 'briefs_ready' })
+      .update({ status: 'briefs_ready', brief_summary: briefsResult.summary || null })
       .eq('id', projectId)
 
-    return NextResponse.json({ success: true })
+    return NextResponse.json({ success: true, summary: briefsResult.summary || '', count: slotsToInsert.length })
 
   } catch (error) {
     console.error('[v0] Generate briefs error:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
+}
+
+interface BriefImage {
+  slot_type: string
+  brief: string
+  prompt: string
+  justification: string
+  recommended: boolean
 }

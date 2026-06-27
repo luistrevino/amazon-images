@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabase/server'
 import { put, get } from '@vercel/blob'
 import { fal } from '@fal-ai/client'
 import OpenAI from 'openai'
+import { getImageRulesText } from '@/lib/image-prompt-rules'
 
 fal.config({
   credentials: process.env.FAL_KEY,
@@ -22,6 +23,40 @@ const SLOT_CONFIG: Record<string, { useProductPhoto: boolean }> = {
   packaging: { useProductPhoto: true },
   detail: { useProductPhoto: true },
   social_proof: { useProductPhoto: false }, // Graphics/text based, doesn't need product photo
+}
+
+// Preferred photo classifications per slot type (best → worst). The picker falls
+// back to the primary photo, then any photo, when no match is found.
+const SLOT_PHOTO_PREFERENCE: Record<string, string[]> = {
+  main: ['product'],
+  lifestyle: ['in_use', 'product'],
+  infographic: ['product', 'primary_packaging'],
+  size_scale: ['product', 'detail'],
+  packaging: ['secondary_packaging', 'primary_packaging', 'display', 'contents'],
+  detail: ['detail', 'product'],
+}
+
+interface PhotoRow {
+  is_primary?: boolean | null
+  ai_classification?: string | null
+  [key: string]: unknown
+}
+
+function pickReferencePhoto<T extends PhotoRow>(slotType: string, photos: T[]): T {
+  // The main image always prefers the user-chosen primary photo.
+  if (slotType === 'main') {
+    const primary = photos.find(p => p.is_primary)
+    if (primary) return primary
+  }
+
+  const preferences = SLOT_PHOTO_PREFERENCE[slotType] || []
+  for (const cls of preferences) {
+    const match = photos.find(p => p.ai_classification === cls)
+    if (match) return match
+  }
+
+  // Fallback: primary photo, then the first available.
+  return photos.find(p => p.is_primary) || photos[0]
 }
 
 // Model-specific generation functions
@@ -187,10 +222,79 @@ async function generateWithGptImage2(prompt: string, imageUrl?: string | null, i
   return undefined
 }
 
+// Number of variants to generate for the main image (F1). Other slots get 1.
+const MAIN_IMAGE_VARIANTS = 3
+
+// Runs the configured model, with a fallback to Flux Schnell on failure.
+async function runModel(
+  configuredModel: string,
+  productImageUrl: string | null,
+  productImageBuffer: Buffer | null,
+  fullPrompt: string,
+): Promise<string | undefined> {
+  try {
+    switch (configuredModel) {
+      case 'fal-ai/bria/product-shot':
+        return productImageUrl
+          ? await generateWithBriaProductShot(productImageUrl, fullPrompt)
+          : await generateWithFluxSchnell(fullPrompt)
+      case 'fal-ai/flux-pro/v1.1':
+        return await generateWithFluxPro(productImageUrl, fullPrompt)
+      case 'fal-ai/flux-pro/v1.1/ultra':
+        return await generateWithFluxProUltra(productImageUrl, fullPrompt)
+      case 'fal-ai/flux/schnell':
+        return await generateWithFluxSchnell(fullPrompt)
+      case 'fal-ai/ideogram/v3':
+        return await generateWithIdeogram(fullPrompt)
+      case 'fal-ai/recraft-v3':
+        return await generateWithRecraft(fullPrompt)
+      case 'openai/gpt-image-2':
+        return await generateWithGptImage2(fullPrompt, productImageUrl, productImageBuffer)
+      default:
+        return productImageUrl
+          ? await generateWithBriaProductShot(productImageUrl, fullPrompt)
+          : await generateWithFluxSchnell(fullPrompt)
+    }
+  } catch (modelError) {
+    console.error('[v0] Primary model failed:', configuredModel, modelError)
+    try {
+      console.log('[v0] Falling back to flux/schnell')
+      return await generateWithFluxSchnell(fullPrompt)
+    } catch (fallbackError) {
+      console.error('[v0] Fallback also failed:', fallbackError)
+      return undefined
+    }
+  }
+}
+
+// Downloads a generated image (URL or base64 data URL) and stores it in Vercel Blob.
+async function storeGeneratedImage(
+  generatedImageUrl: string,
+  projectId: string,
+  slotType: string,
+  variantIndex: number,
+): Promise<string> {
+  let imageBuffer: ArrayBuffer
+  if (generatedImageUrl.startsWith('data:')) {
+    const base64Data = generatedImageUrl.split(',')[1]
+    imageBuffer = Buffer.from(base64Data, 'base64')
+  } else {
+    const imageResponse = await fetch(generatedImageUrl)
+    imageBuffer = await imageResponse.arrayBuffer()
+  }
+
+  const filename = `projects/${projectId}/generated/${slotType}-${variantIndex}-${Date.now()}.jpg`
+  const blob = await put(filename, imageBuffer, {
+    access: 'private',
+    contentType: 'image/jpeg',
+  })
+  return blob.pathname
+}
+
 export async function POST(request: NextRequest) {
   try {
     const supabase = await createClient()
-    
+
     const { data: { user }, error: authError } = await supabase.auth.getUser()
     if (authError || !user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -239,11 +343,14 @@ export async function POST(request: NextRequest) {
     const bestPracticesSection = imageRule?.best_practices ? `Best Practices: ${imageRule.best_practices}` : ''
     const guidelinesSection = imageRule?.amazon_guidelines ? `Amazon Guidelines: ${imageRule.amazon_guidelines}` : ''
     
+    const rulesSection = getImageRulesText(slot.slot_type)
+
     const fullPrompt = [
       slot.generation_prompt,
       briefSection,
       bestPracticesSection,
       guidelinesSection,
+      rulesSection,
     ].filter(Boolean).join('. ')
     
     
@@ -260,39 +367,23 @@ export async function POST(request: NextRequest) {
     console.log('[v0] Use Product Photo:', slotConfig.useProductPhoto)
     console.log('[v0] Full Prompt (first 200 chars):', fullPrompt.substring(0, 200))
 
-    // Get product photo if needed - use preferred view type from image rule
+    // Get product photo if needed. The AI classifies photos (ai_classification)
+    // and the user marks one as primary (is_primary), so we pick the best
+    // reference per slot type instead of relying on a rigid manual view.
     if (slotConfig.useProductPhoto) {
-      const preferredViewType = imageRule?.preferred_photo_view || 'front'
-      
-      // First try to find a photo with the preferred view type
-      let { data: photos, error: photosError } = await supabase
+      const { data: photos, error: photosError } = await supabase
         .from('product_photos')
         .select('*')
         .eq('project_id', projectId)
-        .eq('view_type', preferredViewType)
         .order('created_at', { ascending: true })
-        .limit(1)
-
-      // If no photo with preferred view type, fall back to any available photo
-      if (!photos || photos.length === 0) {
-        const fallbackResult = await supabase
-          .from('product_photos')
-          .select('*')
-          .eq('project_id', projectId)
-          .order('created_at', { ascending: true })
-          .limit(1)
-        
-        photos = fallbackResult.data
-        photosError = fallbackResult.error
-      }
 
       if (photosError || !photos || photos.length === 0) {
-        return NextResponse.json({ 
-          error: 'No product photos found. Please upload product photos first.' 
+        return NextResponse.json({
+          error: 'No product photos found. Please upload product photos first.'
         }, { status: 400 })
       }
 
-      const productPhoto = photos[0]
+      const productPhoto = pickReferencePhoto(slot.slot_type, photos)
       
       if (!productPhoto.blob_pathname) {
         return NextResponse.json({ 
@@ -335,97 +426,39 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Generate image using the configured model with full prompt (brief + best practices)
+    // Generate image(s). The main image gets several variants so the seller can
+    // choose (F1); other slots get a single image.
     console.log('[v0] === CALLING AI MODEL ===')
     console.log('[v0] Model:', configuredModel)
     console.log('[v0] Product Image URL available:', productImageUrl ? 'YES' : 'NO')
     console.log('[v0] Full prompt length:', fullPrompt.length)
-    
-    try {
-      switch (configuredModel) {
-        case 'fal-ai/bria/product-shot':
-          if (productImageUrl) {
-            generatedImageUrl = await generateWithBriaProductShot(productImageUrl, fullPrompt)
-          } else {
-            generatedImageUrl = await generateWithFluxSchnell(fullPrompt)
-          }
-          break
-          
-        case 'fal-ai/flux-pro/v1.1':
-          generatedImageUrl = await generateWithFluxPro(productImageUrl, fullPrompt)
-          break
-          
-        case 'fal-ai/flux-pro/v1.1/ultra':
-          generatedImageUrl = await generateWithFluxProUltra(productImageUrl, fullPrompt)
-          break
-          
-        case 'fal-ai/flux/schnell':
-          generatedImageUrl = await generateWithFluxSchnell(fullPrompt)
-          break
-          
-        case 'fal-ai/ideogram/v3':
-          generatedImageUrl = await generateWithIdeogram(fullPrompt)
-          break
-          
-        case 'fal-ai/recraft-v3':
-          generatedImageUrl = await generateWithRecraft(fullPrompt)
-          break
-        
-        case 'openai/gpt-image-2':
-          generatedImageUrl = await generateWithGptImage2(fullPrompt, productImageUrl, productImageBuffer)
-          break
-          
-        default:
-          // Default fallback to Bria or Flux
-          if (productImageUrl) {
-            generatedImageUrl = await generateWithBriaProductShot(productImageUrl, fullPrompt)
-          } else {
-            generatedImageUrl = await generateWithFluxSchnell(fullPrompt)
-          }
-      }
-      
-      
-    } catch (modelError) {
-      console.error('[v0] Primary model failed:', configuredModel, modelError)
-      console.error('[v0] Error details:', JSON.stringify(modelError, Object.getOwnPropertyNames(modelError)))
-      
-      // Fallback to flux schnell
+
+    const variantCount = slot.slot_type === 'main' ? MAIN_IMAGE_VARIANTS : 1
+    const pathnames: string[] = []
+
+    for (let i = 0; i < variantCount; i++) {
+      generatedImageUrl = await runModel(configuredModel, productImageUrl, productImageBuffer, fullPrompt)
+      if (!generatedImageUrl) continue
       try {
-        console.log('[v0] Falling back to flux/schnell')
-        generatedImageUrl = await generateWithFluxSchnell(fullPrompt)
-      } catch (fallbackError) {
-        console.error('[v0] Fallback also failed:', fallbackError)
+        const pathname = await storeGeneratedImage(generatedImageUrl, projectId, slot.slot_type, i)
+        pathnames.push(pathname)
+      } catch (storeError) {
+        console.error('[v0] Failed to store variant', i, storeError)
       }
     }
 
-    if (!generatedImageUrl) {
+    if (pathnames.length === 0) {
       return NextResponse.json({ error: 'Failed to generate image' }, { status: 500 })
     }
 
-    // Download the generated image (handle both URLs and base64 data URLs)
-    let imageBuffer: ArrayBuffer
-    if (generatedImageUrl.startsWith('data:')) {
-      // Handle base64 data URL (from GPT Image 2)
-      const base64Data = generatedImageUrl.split(',')[1]
-      imageBuffer = Buffer.from(base64Data, 'base64')
-    } else {
-      // Handle regular URL
-      const imageResponse = await fetch(generatedImageUrl)
-      imageBuffer = await imageResponse.arrayBuffer()
-    }
-
-    // Upload to Vercel Blob
-    const filename = `projects/${projectId}/generated/${slot.slot_type}-${Date.now()}.jpg`
-    const blob = await put(filename, imageBuffer, {
-      access: 'private',
-      contentType: 'image/jpeg',
-    })
-
-    // Update slot with generated image
+    // The first variant is selected by default. generated_image_url stays the
+    // canonical pathname used by download/preview; generated_variants holds all.
     const { error: updateError } = await supabase
       .from('image_slots')
-      .update({ 
-        generated_image_url: blob.pathname,
+      .update({
+        generated_image_url: pathnames[0],
+        generated_variants: pathnames,
+        selected_variant: 0,
       })
       .eq('id', slotId)
 
@@ -433,9 +466,10 @@ export async function POST(request: NextRequest) {
       console.error('[v0] Error updating slot:', updateError)
     }
 
-    return NextResponse.json({ 
-      success: true, 
-      imageUrl: blob.pathname,
+    return NextResponse.json({
+      success: true,
+      imageUrl: pathnames[0],
+      variants: pathnames,
       model: configuredModel,
     })
 

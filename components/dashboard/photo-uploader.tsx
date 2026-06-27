@@ -3,24 +3,9 @@
 import { useState, useCallback } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
-import { Button } from '@/components/ui/button'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Progress } from '@/components/ui/progress'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Upload, AlertCircle, CheckCircle2, Camera, Box, RotateCcw, Package, Search, Sparkles } from 'lucide-react'
-
-const VIEW_TYPES = [
-  { value: 'front', label: 'Front View', icon: Camera, description: 'Main front-facing product shot' },
-  { value: 'back', label: 'Back View', icon: RotateCcw, description: 'Back side of the product' },
-  { value: 'side', label: 'Side View', icon: Box, description: 'Left or right side angle' },
-  { value: 'top', label: 'Top View', icon: Box, description: 'View from above' },
-  { value: 'bottom', label: 'Bottom View', icon: Box, description: 'View from below' },
-  { value: 'package', label: 'Packaging', icon: Package, description: 'Product packaging or box' },
-  { value: 'detail', label: 'Detail/Close-up', icon: Search, description: 'Close-up of textures, materials, or features' },
-  { value: 'lifestyle', label: 'Lifestyle/In-use', icon: Sparkles, description: 'Product being used or in context' },
-  { value: 'contents', label: 'Contents/Accessories', icon: Box, description: 'What\'s included in the box' },
-  { value: 'other', label: 'Other', icon: Camera, description: 'Any other angle or view' },
-]
+import { Upload, AlertCircle, CheckCircle2 } from 'lucide-react'
 
 interface PhotoUploaderProps {
   projectId: string
@@ -33,7 +18,6 @@ export function PhotoUploader({ projectId }: PhotoUploaderProps) {
   const [error, setError] = useState<string | null>(null)
   const [success, setSuccess] = useState<string | null>(null)
   const [dragActive, setDragActive] = useState(false)
-  const [selectedViewType, setSelectedViewType] = useState<string>('front')
 
   const handleUpload = useCallback(async (files: FileList | null) => {
     if (!files || files.length === 0) return
@@ -63,7 +47,16 @@ export function PhotoUploader({ projectId }: PhotoUploaderProps) {
 
     try {
       const supabase = createClient()
+
+      // If the project has no photos yet, the first uploaded photo becomes the
+      // primary reference automatically (the user can change it afterwards).
+      const { count: existingCount } = await supabase
+        .from('product_photos')
+        .select('*', { count: 'exact', head: true })
+        .eq('project_id', projectId)
+
       let uploaded = 0
+      let hasPrimary = (existingCount || 0) > 0
 
       for (const file of validFiles) {
         const formData = new FormData()
@@ -82,13 +75,15 @@ export function PhotoUploader({ projectId }: PhotoUploaderProps) {
 
         const { pathname } = await response.json()
 
-        // Save to database with view type
+        // Save to database. No manual view classification — the AI analyzes the
+        // photos later. The very first photo is marked as primary by default.
         await supabase.from('product_photos').insert({
           project_id: projectId,
           blob_pathname: pathname,
           original_filename: file.name,
-          view_type: selectedViewType,
+          is_primary: !hasPrimary,
         })
+        hasPrimary = true
 
         uploaded++
         setProgress(Math.round((uploaded / validFiles.length) * 100))
@@ -101,8 +96,7 @@ export function PhotoUploader({ projectId }: PhotoUploaderProps) {
         .eq('id', projectId)
         .eq('status', 'draft')
 
-      const viewLabel = VIEW_TYPES.find(v => v.value === selectedViewType)?.label || selectedViewType
-      setSuccess(`Successfully uploaded ${uploaded} ${viewLabel} photo${uploaded > 1 ? 's' : ''}`)
+      setSuccess(`Successfully uploaded ${uploaded} photo${uploaded > 1 ? 's' : ''}`)
       router.refresh()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Upload failed')
@@ -110,7 +104,7 @@ export function PhotoUploader({ projectId }: PhotoUploaderProps) {
       setUploading(false)
       setProgress(0)
     }
-  }, [projectId, router, selectedViewType])
+  }, [projectId, router])
 
   const handleDrag = useCallback((e: React.DragEvent) => {
     e.preventDefault()
@@ -129,8 +123,6 @@ export function PhotoUploader({ projectId }: PhotoUploaderProps) {
     handleUpload(e.dataTransfer.files)
   }, [handleUpload])
 
-  const selectedView = VIEW_TYPES.find(v => v.value === selectedViewType)
-
   return (
     <div className="space-y-4">
       {error && (
@@ -147,37 +139,11 @@ export function PhotoUploader({ projectId }: PhotoUploaderProps) {
         </Alert>
       )}
 
-      {/* View Type Selection */}
-      <div className="space-y-2">
-        <label className="text-sm font-medium">Select Photo View Type</label>
-        <Select value={selectedViewType} onValueChange={setSelectedViewType}>
-          <SelectTrigger className="w-full">
-            <SelectValue placeholder="Select view type" />
-          </SelectTrigger>
-          <SelectContent>
-            {VIEW_TYPES.map((view) => {
-              const Icon = view.icon
-              return (
-                <SelectItem key={view.value} value={view.value}>
-                  <div className="flex items-center gap-2">
-                    <Icon className="h-4 w-4 text-muted-foreground" />
-                    <span>{view.label}</span>
-                  </div>
-                </SelectItem>
-              )
-            })}
-          </SelectContent>
-        </Select>
-        {selectedView && (
-          <p className="text-xs text-muted-foreground">{selectedView.description}</p>
-        )}
-      </div>
-
       {/* Upload Area */}
       <label
         className={`relative flex flex-col items-center justify-center w-full h-48 border-2 border-dashed rounded-lg cursor-pointer transition-colors ${
-          dragActive 
-            ? 'border-primary bg-primary/5' 
+          dragActive
+            ? 'border-primary bg-primary/5'
             : 'border-border hover:border-primary/50 hover:bg-muted/50'
         } ${uploading ? 'pointer-events-none opacity-50' : ''}`}
         onDragEnter={handleDrag}
@@ -186,12 +152,6 @@ export function PhotoUploader({ projectId }: PhotoUploaderProps) {
         onDrop={handleDrop}
       >
         <div className="flex flex-col items-center justify-center pt-5 pb-6">
-          {selectedView && (
-            <div className="flex items-center gap-2 mb-2 px-3 py-1 bg-primary/10 rounded-full">
-              <selectedView.icon className="h-4 w-4 text-primary" />
-              <span className="text-sm font-medium text-primary">{selectedView.label}</span>
-            </div>
-          )}
           <Upload className={`w-10 h-10 mb-3 ${dragActive ? 'text-primary' : 'text-muted-foreground'}`} />
           <p className="mb-2 text-sm text-foreground">
             <span className="font-semibold">Click to upload</span> or drag and drop
@@ -213,33 +173,25 @@ export function PhotoUploader({ projectId }: PhotoUploaderProps) {
       {uploading && (
         <div className="space-y-2">
           <div className="flex items-center justify-between text-sm">
-            <span>Uploading {selectedView?.label || 'photos'}...</span>
+            <span>Uploading photos...</span>
             <span>{progress}%</span>
           </div>
           <Progress value={progress} />
         </div>
       )}
 
-      {/* View Type Quick Guide */}
-      <div className="border rounded-lg p-4 bg-muted/30">
-        <h4 className="text-sm font-medium mb-3">Recommended Photos to Upload</h4>
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
-          {VIEW_TYPES.slice(0, 6).map((view) => {
-            const Icon = view.icon
-            return (
-              <Button
-                key={view.value}
-                variant={selectedViewType === view.value ? 'default' : 'outline'}
-                size="sm"
-                className="justify-start h-auto py-2"
-                onClick={() => setSelectedViewType(view.value)}
-              >
-                <Icon className="h-3 w-3 mr-2" />
-                {view.label}
-              </Button>
-            )
-          })}
-        </div>
+      {/* Guidance */}
+      <div className="border rounded-lg p-4 bg-muted/30 text-sm text-muted-foreground space-y-1">
+        <p className="font-medium text-foreground">Upload all the photos you have</p>
+        <p>
+          You don&apos;t need to label them — our AI figures out what each photo shows.
+          Just upload everything you&apos;ve got: the product, the packaging, it being used,
+          and any close-up / zoom shots of textures or details.
+        </p>
+        <p>
+          After uploading, mark which photo is your <strong>main</strong> one, and optionally
+          add a note to any photo (e.g. &quot;this is the product in use&quot;).
+        </p>
       </div>
     </div>
   )
