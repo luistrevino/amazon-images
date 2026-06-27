@@ -5,7 +5,7 @@ import { useParams, useRouter, useSearchParams } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { ArrowLeft, Download, Loader2, Check, AlertCircle } from 'lucide-react'
+import { Download, Loader2, Check, AlertCircle } from 'lucide-react'
 import Link from 'next/link'
 import type { ImageSlot, Profile } from '@/lib/types'
 
@@ -153,18 +153,11 @@ function DownloadPageContent() {
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
-        <div className="flex items-center gap-4">
-          <Link href={`/dashboard/projects/${projectId}/generate`}>
-            <Button variant="ghost" size="icon">
-              <ArrowLeft className="h-4 w-4" />
-            </Button>
-          </Link>
-          <div>
-            <h1 className="text-2xl font-bold">Download Images</h1>
-            <p className="text-muted-foreground">Download your generated images (1 credit per image)</p>
-          </div>
+        <div>
+          <h2 className="text-lg font-semibold">Download Images</h2>
+          <p className="text-muted-foreground text-sm">Download your generated images (1 credit per image)</p>
         </div>
-        
+
         <div className="flex items-center gap-4">
           <div className="text-right">
             <p className="text-sm text-muted-foreground">Your Credits</p>

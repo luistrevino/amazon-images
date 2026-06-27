@@ -4,7 +4,7 @@ import { createClient } from '@/lib/supabase/server'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
-import { ArrowLeft, ArrowRight, Search, Heart, ThumbsDown, Lightbulb, Target, Star, MessageSquare } from 'lucide-react'
+import { ArrowRight, Search, Heart, ThumbsDown, Lightbulb, Target, Star, MessageSquare } from 'lucide-react'
 import { AnalyzeButton } from '@/components/dashboard/analyze-button'
 import type { AmazonData, Insights, InsightItem } from '@/lib/types'
 
@@ -58,21 +58,11 @@ export default async function AnalysisPage({ params }: AnalysisPageProps) {
 
   return (
     <div className="max-w-5xl mx-auto">
-      {/* Back Button */}
-      <Button variant="ghost" asChild className="mb-6">
-        <Link href={`/dashboard/projects/${id}`}>
-          <ArrowLeft className="w-4 h-4 mr-2" />
-          Back to Project
-        </Link>
-      </Button>
-
-      <div className="flex items-center justify-between mb-6">
-        <div>
-          <h1 className="text-2xl font-bold">Competitive Analysis</h1>
-          <p className="text-muted-foreground">
-            Scrape Amazon data and generate customer insights with AI
-          </p>
-        </div>
+      <div className="mb-6">
+        <h2 className="text-lg font-semibold">Competitive Analysis</h2>
+        <p className="text-muted-foreground text-sm">
+          Scrape Amazon data and generate customer insights with AI
+        </p>
       </div>
 
       {/* Analysis Action */}
