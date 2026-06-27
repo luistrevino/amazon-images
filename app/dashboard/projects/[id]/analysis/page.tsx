@@ -45,11 +45,15 @@ export default async function AnalysisPage({ params }: AnalysisPageProps) {
     .eq('project_id', id)
     .single()
 
-  const mainProduct = amazonData?.find(d => d.asin === project.main_asin)
-  const competitors = amazonData?.filter(d => d.asin !== project.main_asin) || []
+  // Identify own product vs competitors by the is_competitor flag (works whether
+  // or not the project has an ASIN — G1).
+  const mainProduct = amazonData?.find(d => !d.is_competitor)
+  const competitors = amazonData?.filter(d => d.is_competitor) || []
   const totalReviews = amazonData?.reduce((acc, d) => acc + (d.reviews?.length || 0), 0) || 0
 
-  const hasData = amazonData && amazonData.length > 0
+  // For products without an ASIN, the seller's own text stands in for scraped data.
+  const hasOwnText = Boolean(project.product_summary || project.product_description)
+  const hasScraped = Boolean(amazonData && amazonData.length > 0)
   const hasInsights = insights !== null
 
   return (
@@ -72,7 +76,7 @@ export default async function AnalysisPage({ params }: AnalysisPageProps) {
       </div>
 
       {/* Analysis Action */}
-      {!hasData && (
+      {!hasInsights && !hasScraped && (
         <Card className="mb-8">
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
@@ -88,7 +92,12 @@ export default async function AnalysisPage({ params }: AnalysisPageProps) {
               <div className="p-4 bg-muted rounded-lg">
                 <p className="text-sm font-medium mb-2">{"What we'll analyze:"}</p>
                 <ul className="text-sm text-muted-foreground space-y-1">
-                  <li>Your product: <span className="font-mono">{project.main_asin}</span></li>
+                  <li>
+                    Your product:{' '}
+                    {project.main_asin
+                      ? <span className="font-mono">{project.main_asin}</span>
+                      : <span>{project.product_summary || 'Provided details'}</span>}
+                  </li>
                   {project.competitor_asins?.length > 0 && (
                     <li>
                       Competitors: {project.competitor_asins.map((asin: string) => (
@@ -106,7 +115,7 @@ export default async function AnalysisPage({ params }: AnalysisPageProps) {
       )}
 
       {/* Product Data */}
-      {hasData && mainProduct && (
+      {(hasScraped || hasInsights) && (
         <div className="space-y-8">
           {/* Main Product */}
           <Card>
@@ -114,20 +123,24 @@ export default async function AnalysisPage({ params }: AnalysisPageProps) {
               <div className="flex items-start justify-between">
                 <div>
                   <Badge className="mb-2">Your Product</Badge>
-                  <CardTitle className="text-lg">{mainProduct.product_title}</CardTitle>
-                  <CardDescription className="font-mono">ASIN: {mainProduct.asin}</CardDescription>
+                  <CardTitle className="text-lg">
+                    {mainProduct?.product_title || project.product_summary || project.name}
+                  </CardTitle>
+                  <CardDescription className={mainProduct?.asin ? 'font-mono' : ''}>
+                    {mainProduct?.asin ? `ASIN: ${mainProduct.asin}` : 'Not listed on Amazon yet'}
+                  </CardDescription>
                 </div>
                 <div className="text-right">
-                  {mainProduct.rating && (
+                  {mainProduct?.rating && (
                     <div className="text-lg font-semibold">{mainProduct.rating} stars</div>
                   )}
-                  {mainProduct.review_count && (
+                  {mainProduct?.review_count && (
                     <div className="text-sm text-muted-foreground">{mainProduct.review_count.toLocaleString()} reviews</div>
                   )}
                 </div>
               </div>
             </CardHeader>
-            {mainProduct.bullet_points && mainProduct.bullet_points.length > 0 && (
+            {mainProduct?.bullet_points && mainProduct.bullet_points.length > 0 ? (
               <CardContent>
                 <p className="text-sm font-medium mb-2">Key Features:</p>
                 <ul className="text-sm text-muted-foreground space-y-1">
@@ -136,7 +149,12 @@ export default async function AnalysisPage({ params }: AnalysisPageProps) {
                   ))}
                 </ul>
               </CardContent>
-            )}
+            ) : project.product_description ? (
+              <CardContent>
+                <p className="text-sm font-medium mb-2">Description:</p>
+                <p className="text-sm text-muted-foreground whitespace-pre-wrap">{project.product_description}</p>
+              </CardContent>
+            ) : null}
           </Card>
 
           {/* Competitors */}
@@ -254,7 +272,7 @@ export default async function AnalysisPage({ params }: AnalysisPageProps) {
           )}
 
           {/* Generate Insights Button */}
-          {hasData && !hasInsights && (
+          {(hasScraped || hasOwnText) && !hasInsights && (
             <Card>
               <CardHeader>
                 <CardTitle>Generate AI Insights</CardTitle>
@@ -272,8 +290,8 @@ export default async function AnalysisPage({ params }: AnalysisPageProps) {
           {hasInsights && (
             <div className="flex justify-end pt-4">
               <Button asChild>
-                <Link href={`/dashboard/projects/${id}/briefs`}>
-                  Continue to Briefs
+                <Link href={`/dashboard/projects/${id}/features`}>
+                  Continue to Features
                   <ArrowRight className="w-4 h-4 ml-2" />
                 </Link>
               </Button>

@@ -14,7 +14,8 @@ import {
   Download,
   CheckCircle2,
   Circle,
-  Loader2
+  Loader2,
+  ListChecks
 } from 'lucide-react'
 import { PROJECT_STATUS_LABELS, MARKETPLACES } from '@/lib/types'
 import type { Project, ProductPhoto, AmazonData, Insights, ImageSlot } from '@/lib/types'
@@ -52,8 +53,12 @@ export default async function ProjectPage({ params }: ProjectPageProps) {
   const slots = slotsResult.data || []
 
   const marketplace = MARKETPLACES.find(m => m.code === project.marketplace)
-  const approvedSlots = slots.filter(s => s.approved).length
-  const generatedSlots = slots.filter(s => s.generated_image_pathname).length
+  // Image counts are dynamic now — only the images the seller chose to include.
+  const includedSlots = slots.filter(s => s.include_in_generation !== false)
+  const approvedSlots = includedSlots.filter(s => s.approved).length
+  const generatedSlots = includedSlots.filter(s => s.generated_image_url).length
+  const briefsDone = includedSlots.length > 0 && includedSlots.every(s => s.approved)
+  const generateDone = includedSlots.length > 0 && generatedSlots >= includedSlots.length
 
   // Calculate progress
   const getProgress = () => {
@@ -88,21 +93,30 @@ export default async function ProjectPage({ params }: ProjectPageProps) {
       current: project.status === 'analyzing',
       href: `/dashboard/projects/${id}/analysis`
     },
-    { 
-      id: 'brief', 
-      label: 'Review Briefs', 
-      description: 'Customize image briefs',
+    {
+      id: 'features',
+      label: 'Confirm Features',
+      description: 'Choose what to highlight',
+      icon: ListChecks,
+      completed: briefsDone,
+      current: project.status === 'features',
+      href: `/dashboard/projects/${id}/features`
+    },
+    {
+      id: 'brief',
+      label: 'Review Plan',
+      description: 'Review the recommended images',
       icon: FileText,
-      completed: approvedSlots === 7,
-      current: project.status === 'brief_ready' || project.status === 'reviewing',
+      completed: briefsDone,
+      current: project.status === 'brief_ready' || project.status === 'briefs_ready' || project.status === 'reviewing',
       href: `/dashboard/projects/${id}/briefs`
     },
-    { 
-      id: 'generate', 
-      label: 'Generate Images', 
+    {
+      id: 'generate',
+      label: 'Generate Images',
       description: 'Create and download images',
       icon: ImageIcon,
-      completed: generatedSlots === 7,
+      completed: generateDone,
       current: project.status === 'generating' || project.status === 'completed',
       href: `/dashboard/projects/${id}/generate`
     },
@@ -126,7 +140,9 @@ export default async function ProjectPage({ params }: ProjectPageProps) {
             <Badge variant="outline">{PROJECT_STATUS_LABELS[project.status as Project['status']]}</Badge>
           </div>
           <div className="flex items-center gap-4 mt-2 text-sm text-muted-foreground">
-            <span className="font-mono">ASIN: {project.main_asin}</span>
+            <span className={project.main_asin ? 'font-mono' : ''}>
+              {project.main_asin ? `ASIN: ${project.main_asin}` : 'No ASIN (provided details)'}
+            </span>
             <span>{marketplace?.name || project.marketplace}</span>
             <span>{project.competitor_asins?.length || 0} competitors</span>
           </div>
@@ -146,7 +162,7 @@ export default async function ProjectPage({ params }: ProjectPageProps) {
       </Card>
 
       {/* Steps */}
-      <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid sm:grid-cols-2 lg:grid-cols-5 gap-4">
         {steps.map((step, index) => {
           const StepIcon = step.icon
           return (

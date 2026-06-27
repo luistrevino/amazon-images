@@ -69,7 +69,7 @@ export default async function UploadPage({ params }: UploadPageProps) {
           <CardHeader>
             <CardTitle>Uploaded Photos ({photos.length})</CardTitle>
             <CardDescription>
-              Click on a photo to remove it
+              Mark one photo as your main reference, add an optional note, or hover to remove.
             </CardDescription>
           </CardHeader>
           <CardContent>

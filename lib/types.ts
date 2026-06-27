@@ -8,13 +8,37 @@ export interface Profile {
   updated_at: string
 }
 
+export type ProjectStatus =
+  | 'draft'
+  | 'uploading'
+  | 'scraping'
+  | 'scraped'
+  | 'analyzing'
+  | 'analyzed'
+  | 'features'
+  | 'brief_ready'
+  | 'briefs_ready'
+  | 'reviewing'
+  | 'generating'
+  | 'images_ready'
+  | 'completed'
+
 export interface Project {
   id: string
   user_id: string
   name: string
-  status: 'draft' | 'uploading' | 'analyzing' | 'brief_ready' | 'reviewing' | 'generating' | 'completed'
-  main_asin: string
+  status: ProjectStatus
+  /** Optional: products not yet listed on Amazon are created with title + description instead. */
+  main_asin: string | null
   competitor_asins: string[]
+  /** Free-form product title/summary used when there is no main_asin (G1). */
+  product_summary: string | null
+  /** Benefits + features description used when there is no main_asin (G1). */
+  product_description: string | null
+  /** Units per pack for multipack products (used to communicate "N pack"). */
+  pack_quantity: number | null
+  /** Conversational summary of the recommended image set, shown on the briefs page (D5). */
+  brief_summary: string | null
   marketplace: string
   language: string
   created_at: string
@@ -28,8 +52,30 @@ export interface ProductPhoto {
   blob_url: string | null
   original_filename: string | null
   view_type: string | null
+  /** User marks one photo as the main/primary reference. */
+  is_primary: boolean
+  /** Optional free-text note from the user about this photo. */
+  user_note: string | null
+  /** Photo type inferred by vision analysis (product, primary_packaging, in_use, detail, ...). */
+  ai_classification: string | null
+  /** Short description inferred by vision analysis. */
+  ai_note: string | null
   created_at: string
 }
+
+export const PHOTO_AI_CLASSIFICATIONS = [
+  'product',
+  'primary_packaging',
+  'secondary_packaging',
+  'tertiary_packaging',
+  'display',
+  'in_use',
+  'detail',
+  'contents',
+  'other',
+] as const
+
+export type PhotoAiClassification = typeof PHOTO_AI_CLASSIFICATIONS[number]
 
 export const PHOTO_VIEW_TYPES = [
   'front',
@@ -78,8 +124,46 @@ export interface Insights {
   hates: InsightItem[]
   desires: InsightItem[]
   opportunities: InsightItem[]
+  key_features: string[]
+  top_3_features: unknown[]
+  target_demographic: string | null
+  competitive_advantages: string[]
+  pain_points: string[]
+  emotional_triggers: string[]
+  use_cases: string[]
+  reviews_analyzed: number | null
+  /** Features the competition promotes (extracted from titles/bullets/descriptions). C1. */
+  competitor_features: CompetitorFeature[]
+  /** Features we recommend highlighting, with justification. C1. */
+  recommended_features: RecommendedFeature[]
+  /** Features the user confirmed/edited in the features step (D2). */
+  confirmed_features: ConfirmedFeature[]
   raw_analysis: string | null
   created_at: string
+}
+
+/** Alias kept for existing imports. */
+export type Insight = Insights
+
+export interface CompetitorFeature {
+  feature: string
+  /** Where competitors communicate it: title, bullets, description, images. */
+  communicated_in?: string
+  description?: string
+}
+
+export interface RecommendedFeature {
+  feature: string
+  justification: string
+  /** Whether this addresses a competitor gap or a customer pain point. */
+  source?: string
+}
+
+export interface ConfirmedFeature {
+  feature: string
+  /** User decision in the features step. */
+  include: boolean
+  note?: string
 }
 
 export interface InsightItem {
@@ -98,7 +182,19 @@ export interface ImageSlot {
   user_notes: string | null
   approved: boolean
   generated_image_pathname: string | null
+  /** Actual column written by the generation route (see migration 006). */
+  generated_image_url: string | null
   generation_prompt: string | null
+  /** "Platicada" justification shown to the user (D5). */
+  justification: string | null
+  /** Whether the AI recommended this image for this product (D1). */
+  recommended: boolean
+  /** User choice to generate or skip this image (D3). */
+  include_in_generation: boolean
+  /** Variants generated for the main image (F1). */
+  generated_variants: string[]
+  /** Index of the variant the user selected (F1). */
+  selected_variant: number | null
   created_at: string
   updated_at: string
 }
@@ -204,10 +300,16 @@ export type LanguageCode = typeof LANGUAGES[number]['code']
 export const PROJECT_STATUS_LABELS: Record<Project['status'], string> = {
   draft: 'Draft',
   uploading: 'Uploading Photos',
+  scraping: 'Scraping Data',
+  scraped: 'Data Scraped',
   analyzing: 'Analyzing Reviews',
-  brief_ready: 'Briefs Ready',
+  analyzed: 'Analyzed',
+  features: 'Confirming Features',
+  brief_ready: 'Plan Ready',
+  briefs_ready: 'Plan Ready',
   reviewing: 'In Review',
   generating: 'Generating Images',
+  images_ready: 'Images Ready',
   completed: 'Completed',
 }
 
