@@ -8,7 +8,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Textarea } from '@/components/ui/textarea'
 import { Badge } from '@/components/ui/badge'
 import { Switch } from '@/components/ui/switch'
-import { ArrowLeft, Sparkles, Check, Pencil, Loader2, Image as ImageIcon, Lightbulb } from 'lucide-react'
+import { Sparkles, Check, Pencil, Loader2, Image as ImageIcon, Lightbulb } from 'lucide-react'
 import Link from 'next/link'
 import type { ImageSlot, ImageRule, Insight } from '@/lib/types'
 
@@ -150,16 +150,9 @@ export default function BriefsPage() {
   return (
     <div className="space-y-6 max-w-4xl mx-auto">
       <div className="flex items-center justify-between">
-        <div className="flex items-center gap-4">
-          <Link href={`/dashboard/projects/${projectId}/features`}>
-            <Button variant="ghost" size="icon">
-              <ArrowLeft className="h-4 w-4" />
-            </Button>
-          </Link>
-          <div>
-            <h1 className="text-2xl font-bold">Image Plan</h1>
-            <p className="text-muted-foreground">Review the recommended images, then generate the ones you want</p>
-          </div>
+        <div>
+          <h2 className="text-lg font-semibold">Image Plan</h2>
+          <p className="text-muted-foreground text-sm">Review the recommended images, then generate the ones you want</p>
         </div>
 
         <div className="flex gap-3">

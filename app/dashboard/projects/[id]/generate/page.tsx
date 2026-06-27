@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Progress } from '@/components/ui/progress'
-import { ArrowLeft, Sparkles, Loader2, Image as ImageIcon, Download, Lock, RefreshCw } from 'lucide-react'
+import { Sparkles, Loader2, Image as ImageIcon, Download, Lock, RefreshCw } from 'lucide-react'
 import Link from 'next/link'
 import Image from 'next/image'
 import type { ImageSlot, Profile } from '@/lib/types'
@@ -175,18 +175,11 @@ export default function GeneratePage() {
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
-        <div className="flex items-center gap-4">
-          <Link href={`/dashboard/projects/${projectId}/briefs`}>
-            <Button variant="ghost" size="icon">
-              <ArrowLeft className="h-4 w-4" />
-            </Button>
-          </Link>
-          <div>
-            <h1 className="text-2xl font-bold">Generate Images</h1>
-            <p className="text-muted-foreground">AI-generated professional images for your listing</p>
-          </div>
+        <div>
+          <h2 className="text-lg font-semibold">Generate Images</h2>
+          <p className="text-muted-foreground text-sm">AI-generated professional images for your listing</p>
         </div>
-        
+
         <div className="flex items-center gap-4">
           <div className="text-right">
             <p className="text-sm text-muted-foreground">Your Credits</p>

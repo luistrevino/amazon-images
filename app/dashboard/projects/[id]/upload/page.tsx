@@ -3,7 +3,7 @@ import Link from 'next/link'
 import { createClient } from '@/lib/supabase/server'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { ArrowLeft, ArrowRight } from 'lucide-react'
+import { ArrowRight } from 'lucide-react'
 import { PhotoUploader } from '@/components/dashboard/photo-uploader'
 import { PhotoGrid } from '@/components/dashboard/photo-grid'
 
@@ -33,21 +33,11 @@ export default async function UploadPage({ params }: UploadPageProps) {
 
   return (
     <div className="max-w-4xl mx-auto">
-      {/* Back Button */}
-      <Button variant="ghost" asChild className="mb-6">
-        <Link href={`/dashboard/projects/${id}`}>
-          <ArrowLeft className="w-4 h-4 mr-2" />
-          Back to Project
-        </Link>
-      </Button>
-
-      <div className="flex items-center justify-between mb-6">
-        <div>
-          <h1 className="text-2xl font-bold">Upload Product Photos</h1>
-          <p className="text-muted-foreground">
-            Add your real product photos. These will be used as reference for AI image generation.
-          </p>
-        </div>
+      <div className="mb-6">
+        <h2 className="text-lg font-semibold">Upload Product Photos</h2>
+        <p className="text-muted-foreground text-sm">
+          Add your real product photos. These will be used as reference for AI image generation.
+        </p>
       </div>
 
       {/* Upload Area */}
